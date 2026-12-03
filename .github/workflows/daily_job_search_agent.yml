@@ -3,12 +3,40 @@ name: Daily job search agent
 on:
   schedule:
     - cron: '0 5 * * 1-5'
-  workflow_dispatch: 
+  workflow_dispatch:
 
 jobs:
-  build:
+  check:
     runs-on: ubuntu-latest
+    outputs:
+      should_run: ${{ steps.check_manual.outputs.should_run }}
+    steps:
+      - name: Check if already run manually today
+        id: check_manual
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+        run: |
+          if [ "${{ github.event_name }}" != "schedule" ]; then
+            echo "should_run=true" >> $GITHUB_OUTPUT
+            exit 0
+          fi
 
+          TODAY=$(date -u +%Y-%m-%d)
+          WORKFLOW_FILE=$(basename "${WORKFLOW_REF%@*}")
+          MANUAL_RUNS=$(gh api "repos/${{ github.repository }}/actions/workflows/${WORKFLOW_FILE}/runs?event=workflow_dispatch&created=>=${TODAY}" --jq '.workflow_runs | map(select(.conclusion == "success" or .status == "in_progress" or .status == "queued")) | length')
+
+          if [ "$MANUAL_RUNS" -gt "0" ]; then
+            echo "Run manuel déjà effectué aujourd'hui ($MANUAL_RUNS), on annule le cron."
+            echo "should_run=false" >> $GITHUB_OUTPUT
+          else
+            echo "should_run=true" >> $GITHUB_OUTPUT
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.should_run == 'true'
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -42,10 +70,10 @@ jobs:
           server_port: 465
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
-          subject: "Your Daily Job Report - ${{ format('{0}', github.event.head_commit.timestamp) }}"
+          subject: "Your Daily Job Report - ${{ github.run_started_at }}"
           body: |
             Your daily job search is complete!
-                        
+
             Attached: ${{ steps.find_excel.outputs.filename }}
           to: ${{ secrets.MAIL_USERNAME }}
           from: "Job Agent <${{ secrets.MAIL_USERNAME }}>"
